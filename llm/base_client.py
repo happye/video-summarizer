@@ -217,7 +217,7 @@ class BaseLLMClient:
                 print(f"[LLM] 请求成功: {duration:.2f}s, 输出: {completion_tokens} tokens/{content_length} 字符, finish_reason={self.last_finish_reason}")
 
                 if self.last_finish_reason == "length":
-                    print(f"[LLM] ⚠ 输出被截断! finish_reason=length, 输出达到max_tokens上限, 内容不完整")
+                    print(f"[LLM] [!] 输出被截断! finish_reason=length, 输出达到max_tokens上限, 内容不完整")
 
                 cache_logger.log_response(
                     model=self.model,

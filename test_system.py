@@ -20,17 +20,17 @@ try:
     from pipeline.output import write_output
     from llm.adapter import LLMAdapter
     from utils.transcript_loader import load_transcript
-    print("✓ All modules imported successfully")
+    print("[OK] All modules imported successfully")
 except Exception as e:
-    print(f"✗ Failed to import modules: {e}")
+    print(f"[FAIL] Failed to import modules: {e}")
     sys.exit(1)
 
 # Test 2: Test LLM adapter
 try:
     adapter = LLMAdapter(MODEL_PROVIDER)
-    print(f"✓ LLM adapter initialized with provider: {MODEL_PROVIDER}")
+    print(f"[OK] LLM adapter initialized with provider: {MODEL_PROVIDER}")
 except Exception as e:
-    print(f"✗ Failed to initialize LLM adapter: {e}")
+    print(f"[FAIL] Failed to initialize LLM adapter: {e}")
 
 # Test 3: Test command line argument parsing
 try:
@@ -40,9 +40,9 @@ try:
     parser.add_argument("--file", type=str, help="Local video file path")
     parser.add_argument("--llm", type=str, choices=["ollama", "kimi", "deepseek"], default=MODEL_PROVIDER, help="LLM provider")
     parser.add_argument("--mode", type=str, choices=["outline", "timeline", "mapreduce"], default=SUMMARY_STYLE, help="Summarization mode")
-    print("✓ Command line argument parsing configured")
+    print("[OK] Command line argument parsing configured")
 except Exception as e:
-    print(f"✗ Failed to configure argument parsing: {e}")
+    print(f"[FAIL] Failed to configure argument parsing: {e}")
 
 print("\nSystem test completed!")
 print("All core components are ready for use.")

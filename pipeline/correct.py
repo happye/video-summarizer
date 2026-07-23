@@ -121,14 +121,14 @@ def correct_transcript(transcript_path, llm_provider="deepseek"):
         finish_reason = client.last_finish_reason
         print(f"[CORRECT]   API finish_reason: {finish_reason}")
         if finish_reason == "length":
-            print(f"[CORRECT]   ⚠ 输出被截断! 输出tokens达到max_tokens上限, 纠错结果不完整")
-            print(f"[CORRECT]   ⚠ 建议: 检查max_tokens设置或使用分批纠错")
+            print(f"[CORRECT]   [!] 输出被截断! 输出tokens达到max_tokens上限, 纠错结果不完整")
+            print(f"[CORRECT]   [!] 建议: 检查max_tokens设置或使用分批纠错")
         elif finish_reason == "content_filter":
-            print(f"[CORRECT]   ⚠ 内容被API过滤! 部分内容被安全审查拦截")
+            print(f"[CORRECT]   [!] 内容被API过滤! 部分内容被安全审查拦截")
 
     print(f"[CORRECT] [步骤4/5] 验证纠错结果")
     if not corrected_text or not corrected_text.strip():
-        print(f"[CORRECT]   ✗ 纠错返回为空!")
+        print(f"[CORRECT]   [FAIL] 纠错返回为空!")
         if client and hasattr(client, 'last_usage') and client.last_usage:
             usage = client.last_usage
             print(f"[CORRECT]   诊断: prompt_tokens={usage.get('prompt_tokens', '?')}, completion_tokens={usage.get('completion_tokens', '?')}")
@@ -156,8 +156,8 @@ def correct_transcript(transcript_path, llm_provider="deepseek"):
     with open(corrected_path, "w", encoding="utf-8") as f:
         json.dump(corrected_data, f, ensure_ascii=False, indent=2)
 
-    print(f"[CORRECT]   ✓ 纠错文件: {corrected_path}")
-    print(f"[CORRECT]   ✓ 差异文件: {diff_path}")
+    print(f"[CORRECT]   [OK] 纠错文件: {corrected_path}")
+    print(f"[CORRECT]   [OK] 差异文件: {diff_path}")
     print(f"[CORRECT] {'='*60}")
     print(f"[CORRECT] 纠错完成")
     print(f"[CORRECT] {'='*60}")
@@ -185,10 +185,10 @@ def _correct_single(text, client, adapter):
         if result:
             print(f"[CORRECT]   收到响应: {len(result)} 字符")
         else:
-            print(f"[CORRECT]   ✗ 响应content为空 (API返回了tokens但无实际内容)")
+            print(f"[CORRECT]   [FAIL] 响应content为空 (API返回了tokens但无实际内容)")
         return result
     except Exception as e:
-        print(f"[CORRECT]   ✗ 请求失败: {e}")
+        print(f"[CORRECT]   [FAIL] 请求失败: {e}")
         return None
 
 
@@ -226,13 +226,13 @@ def _correct_batch(text, max_output_tokens, client, adapter):
                 finish = getattr(client, 'last_finish_reason', '?') if client else '?'
                 print(f"[CORRECT]     响应: {len(result)} 字符, finish_reason={finish}")
                 if finish == "length":
-                    print(f"[CORRECT]     ⚠ 此批次输出被截断, 结果可能不完整")
+                    print(f"[CORRECT]     [!] 此批次输出被截断, 结果可能不完整")
                 corrected_parts.append(result)
             else:
-                print(f"[CORRECT]     ✗ 响应为空, 使用原文")
+                print(f"[CORRECT]     [FAIL] 响应为空, 使用原文")
                 corrected_parts.append(chunk)
         except Exception as e:
-            print(f"[CORRECT]     ✗ 批次 {i+1} 失败: {e}, 使用原文")
+            print(f"[CORRECT]     [FAIL] 批次 {i+1} 失败: {e}, 使用原文")
             corrected_parts.append(chunk)
 
     return "\n".join(corrected_parts)

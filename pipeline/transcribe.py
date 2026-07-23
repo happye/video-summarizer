@@ -228,7 +228,7 @@ def transcribe_video(video_path):
                 print(f"    raw: {len(raw_text)} chars")
 
                 if not raw_text:
-                    print(f"    ⚠ Chunk {i+1} returned empty text!")
+                    print(f"    [!] Chunk {i+1} returned empty text!")
 
                 # 去除与上一个 chunk 重叠部分的重复文本
                 if prev_text:
