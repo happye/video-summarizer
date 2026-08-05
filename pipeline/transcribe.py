@@ -18,10 +18,12 @@ _MODEL_CANDIDATES = [
 # 中文转录语言标识（qwen-asr 要求全称，非 ISO code）
 _ASR_LANGUAGE = "Chinese"
 # 单 chunk 转录最大生成 token 数
-# Qwen3-ASR 默认 512，官方推荐长音频设 200000。
-# 4096 对密集语速的 300s chunk 可能截断（截尾不截头，但仍丢数据）。
-# 65536 对 300s chunk 绰绰有余，KV Cache 随实际生成量增长，不会预分配。
-_ASR_MAX_NEW_TOKENS = 65536
+# 实测 Qwen3-ASR tokenizer 中文比例约 0.65 tokens/char，
+# 300s 中文语音正常产生 ~1000-1500 tokens（98分钟视频实测最大 1481）。
+# 8192 提供 5.5x 余量，不会截断正常语音。
+# 关键：遇到静音/音乐时 ASR 会幻觉无限生成，65536 需 55 分钟才停（20tok/s），
+# 8192 限制幻觉到 ~7 分钟，可接受。
+_ASR_MAX_NEW_TOKENS = 8192
 # 手动分 chunk 的音频长度（秒）。
 # qwen-asr 默认 1200s/chunk 对 16GB 显存太大（cross-attention KV Cache 爆显存），
 # 300s/chunk 在 16GB 显存上峰值约 8-10GB，留足够余量。
