@@ -2,6 +2,28 @@ import subprocess
 import os
 from config import BASE_DIR
 
+
+def _decode(raw):
+    """自适应解码 yt-dlp 输出。
+
+    Windows 上 yt-dlp 的 --get-title 走控制台编码（可能是 GBK），
+    而 --dump-json 是 UTF-8。固定用某一种编码会导致乱码或 UnicodeDecodeError。
+    """
+    if isinstance(raw, str):
+        return raw
+    for enc in ("utf-8", "gbk", "cp936"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="ignore")
+
+
+def _iter_lines(stream):
+    """按行读取二进制流并解码"""
+    for raw in iter(stream.readline, b""):
+        yield _decode(raw)
+
 def download_video(url):
     """Download video from URL (supports YouTube, Bilibili, etc.) using yt-dlp"""
     # 清理 URL：去除首尾反引号、引号、空格
@@ -27,10 +49,10 @@ def download_video(url):
     title_process = subprocess.Popen(
         title_args,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True
+        stderr=subprocess.PIPE
     )
-    stdout, stderr = title_process.communicate()
+    raw_stdout, _ = title_process.communicate()
+    stdout = _decode(raw_stdout)
     title_lines = [line.strip() for line in stdout.strip().splitlines() if line.strip()]
     video_title = ""
     for line in reversed(title_lines):
@@ -99,30 +121,28 @@ def download_video(url):
     update_process = subprocess.Popen(
         [yt_dlp_path, "-U"],
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True
+        stderr=subprocess.STDOUT
     )
-    
-    for line in iter(update_process.stdout.readline, ''):
+
+    for line in _iter_lines(update_process.stdout):
         print(line.strip())
     update_process.wait()
-    
+
     print("----------------------------------------")
-    
+
     # Now run the actual download
     process = subprocess.Popen(
         args,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True
+        stderr=subprocess.PIPE
     )
-    
+
     stdout_lines = []
     stderr_lines = []
-    for line in iter(process.stdout.readline, ''):
+    for line in _iter_lines(process.stdout):
         stdout_lines.append(line.strip())
         print(line.strip())
-    for line in iter(process.stderr.readline, ''):
+    for line in _iter_lines(process.stderr):
         stderr_lines.append(line.strip())
         print(line.strip())
     
@@ -147,10 +167,9 @@ def download_video(url):
             formats_process = subprocess.Popen(
                 debug_args,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True
+                stderr=subprocess.STDOUT
             )
-            for line in iter(formats_process.stdout.readline, ''):
+            for line in _iter_lines(formats_process.stdout):
                 print(line.strip())
             formats_process.wait()
             

@@ -12,7 +12,44 @@ def estimate_tokens(text):
     english_words = max(0, total_words - chinese_chars)
     return max(1, int(chinese_chars / 1.5 + english_words / 0.25))
 
-def outline_summary(chunks, llm_provider, detail_level, bullet_count):
+
+def _role(blueprint):
+    """人设：优先用蓝图的，否则用通用人设"""
+    if blueprint and blueprint.get("persona"):
+        return blueprint["persona"]
+    return "你是一名资深的视频内容分析专家，擅长把复杂概念用大白话讲清楚"
+
+
+def _genre(blueprint):
+    if blueprint and blueprint.get("genre"):
+        return blueprint["genre"]
+    return "未分类"
+
+
+def _focus_block(blueprint):
+    """分析要点：优先用蓝图的维度，否则用通用要点"""
+    if blueprint and blueprint.get("dimensions"):
+        return "\n".join(f"{i + 1}. {d}" for i, d in enumerate(blueprint["dimensions"]))
+    return (
+        "1. 核心主题与关键论点\n"
+        "2. 重要数据、事实与具体细节\n"
+        "3. 论证逻辑与因果关系\n"
+        "4. 结论、转折点与可执行要点"
+    )
+
+
+def _glossary_block(blueprint):
+    glossary = (blueprint or {}).get("glossary") or []
+    if not glossary:
+        return ""
+    return (
+        "\n专有名词请严格按以下写法输出："
+        + "、".join(glossary)
+        + "\n"
+    )
+
+
+def outline_summary(chunks, llm_provider, detail_level, bullet_count, blueprint=None):
     overall_start = time.time()
     print(f"[PERF] Starting outline summary generation at {datetime.now().isoformat()}")
     print(f"[PERF] Total chunks to process: {len(chunks)}")
@@ -36,42 +73,33 @@ def outline_summary(chunks, llm_provider, detail_level, bullet_count):
     if total_tokens <= max_context_tokens * 0.8:
         print(f"[PERF] Transcript fits in context window, processing in ONE request!")
 
-        prompt = f"""作为我的投资顾问，请为以下投资视频的转录文本创建一个结构化的投资分析大纲。
+        prompt = f"""{_role(blueprint)}
+
+请为以下「{_genre(blueprint)}」视频的转录文本创建一个结构化的分析大纲。
 
 大纲要求：
 1. 遵循严格的层次结构，使用编号系统（如：I. 主章节, A. 子章节, 1. 小节）
-2. 每个章节和子章节都要有明确的投资主题
-3. 内容要全面覆盖视频的主要投资内容
+2. 每个章节和子章节都要有明确的主题
+3. 内容要全面覆盖视频的主要内容
 4. 分析要由浅入深，从基础概念到深入分析
-5. 不仅要列出信息，还要解释其投资意义和市场影响
+5. 不仅要列出信息，还要解释其意义和影响
 6. 逻辑要清晰，各部分之间要有合理的关联
-7. 语言要专业、准确、自然，体现你作为投资顾问的专业视角和朋友般的语气
-
+7. 语言要专业、准确、自然
+{_glossary_block(blueprint)}
 费曼学习法要求（必须遵守）：
-- 遇到专业术语或复杂概念时，必须用大白话解释，就像教一个完全不懂投资的朋友一样
+- 遇到专业术语或复杂概念时，必须用大白话解释，就像教一个完全不懂的朋友一样
 - 关键观点要引用视频原话，然后用自己的话解释原话的含义和重要性
 - 对抽象概念要举具体的例子或打比方，让人一看就懂
 
 分析要点：
-1. 识别视频的投资主题和核心投资观点
-2. 提取关键市场信息、数据和投资建议
-3. 分析投资逻辑、策略和风险管理思路
-4. 理解说话者的投资理念和决策依据
-5. 识别视频中的重要投资转折点和结论
-6. 分析潜在的投资机会和风险点
-7. 直接改正文本中的错别字，不要标注
-
-分析层次：
-- 基础层：投资主题、市场背景、基本概念（专业术语必须附通俗解释）
-- 分析层：投资逻辑、策略分析、风险评估（关键观点必须引用原话并展开说明）
-- 深度层：投资机会、市场趋势、长期展望（抽象判断必须举例说明）
+{_focus_block(blueprint)}
 
 不要添加外部知识，不要进行推测，所有内容都必须基于转录文本。
 
 转录文本：
 {all_text}
 
-请以朋友般的专业顾问身份，为我生成一个高质量的投资分析大纲，语言自然流畅，直接改正错别字："""
+请生成一个高质量的分析大纲，语言自然流畅，直接改正错别字："""
 
         if client:
             summary = client.generate(prompt, reset_context=True)
@@ -91,7 +119,13 @@ def outline_summary(chunks, llm_provider, detail_level, bullet_count):
     print(f"[PERF] Transcript too long for single request, using batch processing...")
 
     if client:
-        client.generate("你是一名资深的金融/经济/投资专家，拥有丰富的市场分析经验和专业知识。你擅长将复杂的投资概念用大白话解释清楚，就像教一个完全不懂投资的朋友一样。遇到专业术语必须通俗解释，关键观点必须引用原话并展开说明，抽象概念必须举例子或打比方。我将为你提供投资相关视频的转录文本分段，希望你能以朋友般的专业顾问身份，为我生成一个全面、深入、有条理的分析报告。请直接改正转录文本中的错别字，不要标注，确保输出的内容专业、准确、有深度，同时语言自然、流畅、拟人化。", reset_context=True)
+        client.generate(
+            f"{_role(blueprint)} 我将为你提供「{_genre(blueprint)}」视频的转录文本分段，"
+            "希望你生成一份全面、深入、有条理的分析报告。"
+            "遇到专业术语必须通俗解释，关键观点必须引用原话并展开说明，"
+            "抽象概念必须举例子或打比方。请直接改正转录文本中的错别字，不要标注。",
+            reset_context=True,
+        )
 
     batch_limit = int(max_context_tokens * 0.7)
     batches = []
@@ -120,25 +154,22 @@ def outline_summary(chunks, llm_provider, detail_level, bullet_count):
         batch_start = time.time()
         print(f"[PERF] Processing batch {i+1}/{len(batches)}...")
 
-        batch_prompt = f"""作为我的投资顾问，请仔细分析以下投资视频的转录文本片段，然后以自然、专业的语气为我生成一个简洁但全面的分析总结。
+        batch_prompt = f"""{_role(blueprint)}
+
+请仔细分析以下「{_genre(blueprint)}」视频的转录文本片段，然后以自然、专业的语气生成一个简洁但全面的分析总结。
 
 注意：
 - 遇到专业术语必须用大白话解释
 - 关键观点要引用原话并解释其含义
 - 抽象概念要举例子或打比方
-
+{_glossary_block(blueprint)}
 分析要点：
-1. 识别投资主题和核心投资观点
-2. 提取关键市场信息、数据和投资建议
-3. 分析投资逻辑、策略和风险管理思路
-4. 关注说话者的投资理念和决策依据
-5. 识别潜在的投资机会和风险点
-6. 直接改正文本中的错别字，不要标注
+{_focus_block(blueprint)}
 
 转录文本片段：
 {batch}
 
-请以朋友般的专业顾问身份，为我提供一个结构清晰，信息准确的分析总结，语言自然流畅，同时体现你作为投资专家的专业视角："""
+请提供一个结构清晰、信息准确的分析总结，语言自然流畅："""
 
         if client:
             partial_summary = client.generate(batch_prompt)
@@ -170,30 +201,32 @@ def outline_summary(chunks, llm_provider, detail_level, bullet_count):
     except Exception as e:
         print(f"[PERF] Warning: Failed to save partial summaries: {e}")
 
-    final_prompt = f"""作为我的投资顾问，基于你已经处理过的所有局部摘要，为我创建一个结构化的投资分析大纲。
+    final_prompt = f"""{_role(blueprint)}
+
+基于你已经处理过的所有局部摘要，为我创建一个结构化的分析大纲。
 
 大纲要求：
 1. 遵循严格的层次结构，使用编号系统（如：I. 主章节, A. 子章节, 1. 小节）
-2. 每个章节和子章节都要有明确的投资主题
-3. 内容要全面覆盖视频的主要投资内容
+2. 每个章节和子章节都要有明确的主题
+3. 内容要全面覆盖视频的主要内容
 4. 分析要由浅入深，从基础概念到深入分析
-5. 不仅要列出信息，还要解释其投资意义和市场影响
+5. 不仅要列出信息，还要解释其意义和影响
 6. 逻辑要清晰，各部分之间要有合理的关联
-7. 语言要专业、准确、自然，体现你作为投资顾问的专业视角和朋友般的语气
+7. 语言要专业、准确、自然
 
 费曼学习法要求（必须遵守）：
-- 遇到专业术语或复杂概念时，必须用大白话解释，就像教一个完全不懂投资的朋友一样
+- 遇到专业术语或复杂概念时，必须用大白话解释，就像教一个完全不懂的朋友一样
 - 关键观点要引用视频原话，然后用自己的话解释原话的含义和重要性
 - 对抽象概念要举具体的例子或打比方，让人一看就懂
 
 分析层次：
-- 基础层：投资主题、市场背景、基本概念（专业术语必须附通俗解释）
-- 分析层：投资逻辑、策略分析、风险评估（关键观点必须引用原话并展开说明）
-- 深度层：投资机会、市场趋势、长期展望（抽象判断必须举例说明）
+- 基础层：主题、背景、基本概念（专业术语必须附通俗解释）
+- 分析层：逻辑、策略、关键论据（关键观点必须引用原话并展开说明）
+- 深度层：结论、趋势、可执行要点（抽象判断必须举例说明）
 
 不要添加外部知识，不要进行推测，所有内容都必须基于转录文本。
 
-请以朋友般的专业顾问身份，为我生成一个高质量的投资分析大纲，语言自然流畅，直接改正错别字："""
+请生成一个高质量的分析大纲，语言自然流畅，直接改正错别字："""
 
     try:
         if client:
@@ -203,7 +236,7 @@ def outline_summary(chunks, llm_provider, detail_level, bullet_count):
     except Exception as e:
         print(f"\n[PERF] ERROR: Final summary generation failed: {e}")
         print("[PERF] Returning combined partial summaries as fallback...")
-        summary = f"# 投资分析大纲（部分生成）\n\n> 注意：最终整合阶段出错，以下为各片段分析的汇总\n\n{combined_summaries}"
+        summary = f"# 分析大纲（部分生成）\n\n> 注意：最终整合阶段出错，以下为各片段分析的汇总\n\n{combined_summaries}"
 
     overall_duration = time.time() - overall_start
     print(f"\n[PERF] ========== Performance Summary ==========")

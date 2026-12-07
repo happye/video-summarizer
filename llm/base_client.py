@@ -76,6 +76,7 @@ class BaseLLMClient:
         self.context_summary = ""
         self.last_finish_reason = None
         self.last_usage = {}
+        self.response_format = None
 
     def _estimate_tokens(self, text):
         chinese_chars = sum(1 for char in text if '\u4e00' <= char <= '\u9fff')
@@ -150,16 +151,51 @@ class BaseLLMClient:
                 self._check_and_compress_context()
 
     def _build_request_data(self):
-        return {
+        return self._apply_common_params({
             "model": self.model,
             "messages": self.messages,
             "timeout": self.timeout
-        }
+        })
+
+    def _apply_common_params(self, data):
+        """子类在构建请求体后调用，注入通用参数（如 JSON 模式）"""
+        if self.response_format:
+            data["response_format"] = self.response_format
+        return data
+
+    def generate_json(self, prompt, required_keys=None, max_attempts=3):
+        """要求模型只输出 JSON 对象，解析失败或缺字段时带错误反馈重试"""
+        from llm.structured import extract_json
+
+        if "json" not in prompt.lower():
+            prompt = prompt + "\n\n请只输出一个 JSON 对象。"
+
+        last_error = None
+        current = prompt
+        for attempt in range(max_attempts):
+            text = self.generate(current, reset_context=True, json_mode=True)
+            obj = extract_json(text)
+            if obj is None:
+                last_error = "输出无法解析为 JSON 对象"
+            else:
+                missing = [k for k in (required_keys or []) if k not in obj]
+                if not missing:
+                    return obj
+                last_error = f"缺少字段: {missing}"
+
+            print(f"[JSON] 第 {attempt + 1}/{max_attempts} 次失败: {last_error}")
+            current = (
+                prompt
+                + f"\n\n上一次输出有问题：{last_error}。"
+                + f"请严格只输出一个 JSON 对象，必须包含字段: {required_keys or []}"
+            )
+
+        raise ValueError(f"JSON 生成失败: {last_error}")
 
     def _parse_response(self, response_json):
         return response_json["choices"][0]["message"]
 
-    def generate(self, prompt, reset_context=False):
+    def generate(self, prompt, reset_context=False, json_mode=False):
         if not self.api_key:
             raise ValueError(f"API key is not set in config.py")
 
@@ -168,6 +204,9 @@ class BaseLLMClient:
             self.request_count = 0
             self.context_summary = ""
             print(f"[LLM] 上下文已重置, 开始新会话 [{self.model}]")
+
+        # JSON 模式按调用生效，不留实例状态，避免污染后续普通请求
+        self.response_format = {"type": "json_object"} if json_mode else None
 
         self.request_count += 1
         print(f"[LLM] 请求 #{self.request_count}, 上下文: {len(self.messages)} 条消息")

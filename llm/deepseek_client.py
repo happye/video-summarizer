@@ -22,18 +22,19 @@ class DeepSeekClient(BaseLLMClient):
             retry_delay=5
         )
         self.thinking_enabled = True
+        self.temperature = 0.7
 
     def _build_request_data(self):
         data = {
             "model": self.model,
             "messages": self.messages,
-            "temperature": 0.7,
+            "temperature": self.temperature,
             "max_tokens": 384000,
             "stream": False
         }
         if not self.thinking_enabled:
             data["thinking"] = {"type": "disabled"}
-        return data
+        return self._apply_common_params(data)
 
 
 def deepseek_generate(prompt):

@@ -14,6 +14,8 @@ class ProcessArgs:
     force = False
     download_only = False
     no_correct = False
+    profile = None
+    regen_blueprint = False
     url = None
     file = None
     local = None
@@ -26,39 +28,163 @@ def find_video_in_dir(directory):
             return matches[0]
     return None
 
-def process_video(video_path, video_name, args):
-    from config import VIDEO_PATH, TRANSCRIPT_PATH, OUTPUT_PATH
+def process_video(video_path, video_name, args, metadata=None):
+    from config import VIDEO_PATH, TRANSCRIPT_PATH, OUTPUT_PATH, CLASSIFY_CONFIDENCE_THRESHOLD, OCR_ENABLED
     from pipeline.transcribe import transcribe_video
     from pipeline.correct import correct_transcript
     from pipeline.chunker import chunk_transcript
     from pipeline.summarize import generate_summary
     from pipeline.output import write_output
+    from pipeline.classify import (
+        classify_video, classify_from_transcript, review_classification, build_asr_context,
+    )
+    from pipeline.blueprint import build_blueprint
+    from pipeline.profiles import list_profiles, load_profile
+    from utils.transcript_loader import load_transcript
+    import json
 
     if os.path.exists(OUTPUT_PATH):
         print(f"Summary already exists: {OUTPUT_PATH}")
         print("Skipping. Use --force to reprocess.")
         return
 
+    work_dir = os.path.dirname(OUTPUT_PATH)
+    classification_path = os.path.join(work_dir, "classification.json")
+
+    def _save_classification(data):
+        with open(classification_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+
+    # ---- 1. 类型识别（转录前，基于元数据）----
+    classification = None
+    forced_profile = getattr(args, "profile", None)
+    if forced_profile:
+        bp = load_profile(forced_profile)
+        if not bp:
+            print(f"指定的蓝图不存在: {forced_profile}")
+            return
+        classification = {
+            "slug": bp.get("slug", forced_profile),
+            "genre": bp.get("genre", ""),
+            "subgenre": bp.get("subgenre", ""),
+            "confidence": 1.0,
+            "reason": "用户指定蓝图",
+            "glossary": bp.get("glossary") or [],
+            "preprocessing": bp.get("preprocessing", "none"),
+            "matched_profile": bp.get("slug", forced_profile),
+        }
+        print(f"[CLASSIFY] 使用指定蓝图: {forced_profile}")
+    elif os.path.exists(classification_path) and not getattr(args, "force", False):
+        with open(classification_path, "r", encoding="utf-8") as f:
+            classification = json.load(f)
+        print(f"[CLASSIFY] 复用已有分类: {classification.get('genre')} "
+              f"(slug={classification.get('slug')})")
+    elif metadata:
+        try:
+            classification = classify_video(
+                metadata,
+                args.llm,
+                metadata.get("_subtitle_text"),
+                list_profiles(),
+            )
+            if classification:
+                _save_classification(classification)
+        except Exception as e:
+            print(f"[CLASSIFY] 分类失败（{e}），继续主流程（摘要将回退到通用模式）")
+            classification = None
+
+    # ---- 2. 转录（术语表注入 ASR context）----
     if not os.path.exists(TRANSCRIPT_PATH):
-        transcript_path = transcribe_video(video_path)
+        transcript_path = transcribe_video(video_path, context=build_asr_context(classification))
     else:
         print(f"Transcript already exists: {TRANSCRIPT_PATH}, skipping transcription...")
         transcript_path = TRANSCRIPT_PATH
 
+    # ---- 2.5 硬字幕 OCR（仅用于核对 ASR，不替换正文）----
+    reference_text = None
+    subtitle_ocr_path = os.path.join(work_dir, "subtitle_ocr.txt")
+    if OCR_ENABLED or getattr(args, "ocr", False):
+        if os.path.exists(subtitle_ocr_path):
+            with open(subtitle_ocr_path, "r", encoding="utf-8") as f:
+                reference_text = f.read().strip() or None
+            print(f"[OCR] 复用已有字幕文本: {len(reference_text or '')} 字符")
+        else:
+            try:
+                from pipeline.ocr_subs import extract_subtitle_text
+                reference_text = extract_subtitle_text(video_path)
+                if reference_text:
+                    with open(subtitle_ocr_path, "w", encoding="utf-8") as f:
+                        f.write(reference_text)
+            except Exception as e:
+                print(f"[OCR] 字幕提取失败（{e}），跳过核对增强")
+
+    # ---- 3. 分类复核 / 本地视频兜底分类 ----
+    if not forced_profile:
+        if classification is None:
+            try:
+                classification = classify_from_transcript(
+                    load_transcript(transcript_path), args.llm, list_profiles()
+                )
+                if classification:
+                    _save_classification(classification)
+            except Exception as e:
+                print(f"[CLASSIFY] 兜底分类失败（{e}），继续主流程")
+        elif (not classification.get("reviewed")
+              and classification.get("confidence", 1.0) < CLASSIFY_CONFIDENCE_THRESHOLD):
+            try:
+                classification = review_classification(
+                    load_transcript(transcript_path), classification, args.llm
+                )
+                classification["reviewed"] = True
+                _save_classification(classification)
+            except Exception as e:
+                print(f"[CLASSIFY] 复核失败（{e}），沿用原分类")
+
+    # ---- 4. 纠错（术语表驱动）----
     if not getattr(args, 'no_correct', False):
         try:
-            corrected_path = correct_transcript(transcript_path, llm_provider=args.llm)
+            corrected_path = correct_transcript(
+                transcript_path,
+                llm_provider=args.llm,
+                glossary=(classification or {}).get("glossary"),
+            )
             transcript_path = corrected_path
         except Exception as e:
             print(f"[CORRECT] Correction failed: {e}, using original transcript")
     else:
         print("[CORRECT] Skipping correction (--no-correct)")
 
+    # ---- 5. 分块 ----
     chunks = chunk_transcript(transcript_path)
-    summary = generate_summary(chunks, args.llm, args.mode, args.detail_level, args.bullet_count)
-    write_output(summary, args.mode)
 
-def handle_command(input_str, llm, mode, detail_level, bullet_count, force=False):
+    # ---- 6. 分析蓝图 ----
+    try:
+        blueprint = build_blueprint(
+            classification,
+            load_transcript(transcript_path),
+            args.llm,
+            regen=getattr(args, "regen_blueprint", False),
+        )
+    except Exception as e:
+        print(f"[BLUEPRINT] 蓝图生成失败（{e}），摘要回退到通用模式")
+        blueprint = None
+
+    # ---- 7. 摘要 ----
+    summary = generate_summary(
+        chunks, args.llm, args.mode, args.detail_level, args.bullet_count,
+        blueprint=blueprint, reference_text=reference_text,
+    )
+
+    meta = {
+        "title": (metadata or {}).get("title") or video_name,
+        "url": (metadata or {}).get("webpage_url") or getattr(args, "url", None),
+        "genre": (blueprint or {}).get("genre"),
+        "slug": (blueprint or {}).get("slug"),
+        "llm": args.llm,
+    }
+    write_output(summary, args.mode, meta)
+
+def handle_command(input_str, llm, mode, detail_level, bullet_count, force=False, profile=None):
     """处理单条命令，返回是否继续"""
     input_str = input_str.strip()
     # 去除用户可能输入的反引号包裹（Markdown 习惯）
@@ -84,7 +210,9 @@ def handle_command(input_str, llm, mode, detail_level, bullet_count, force=False
   local <目录路径>     处理本地视频目录
   file <文件路径>      处理本地视频文件
   llm <ollama|kimi|deepseek>  切换LLM模型
-  mode <outline|timeline|mapreduce>  切换摘要模式
+  mode <auto|outline|timeline|mapreduce>  切换摘要模式
+  profile              列出已有分析蓝图
+  profile <slug|auto>  强制使用某个蓝图 / 恢复自动分类
   force                切换强制重处理模式
   help                 显示帮助
   exit / quit / q      退出程序
@@ -100,11 +228,31 @@ def handle_command(input_str, llm, mode, detail_level, bullet_count, force=False
         return True
 
     if cmd == "mode":
-        if arg in ("outline", "timeline", "mapreduce"):
+        if arg in ("auto", "outline", "timeline", "mapreduce"):
             mode = arg
             print(f"摘要模式切换为: {mode}")
         else:
-            print(f"无效的模式: {arg}，可选: outline, timeline, mapreduce")
+            print(f"无效的模式: {arg}，可选: auto, outline, timeline, mapreduce")
+        return True
+
+    if cmd == "profile":
+        from pipeline.profiles import list_profiles, load_profile
+        if not arg:
+            profiles = list_profiles()
+            if not profiles:
+                print("暂无分析蓝图（首次处理视频时会自动生成）")
+            else:
+                print("已有分析蓝图：")
+                for p in profiles:
+                    locked = " [已锁定]" if p.get("locked") else ""
+                    print(f"  {p['slug']}: {p['genre']}{locked}")
+            print(f"当前设置: {profile or 'auto（自动分类）'}")
+        elif arg.lower() == "auto":
+            print("已恢复自动分类（下次处理时生效）")
+        elif load_profile(arg):
+            print(f"已强制使用蓝图: {arg}（下次处理时生效）")
+        else:
+            print(f"蓝图不存在: {arg}，输入 profile 查看列表")
         return True
 
     if cmd == "force":
@@ -119,6 +267,8 @@ def handle_command(input_str, llm, mode, detail_level, bullet_count, force=False
     args.bullet_count = bullet_count
     args.force = force
     args.download_only = False
+    args.profile = profile
+    args.regen_blueprint = False
 
     try:
         if cmd == "download":
@@ -191,6 +341,17 @@ def handle_command(input_str, llm, mode, detail_level, bullet_count, force=False
 
 def _process_url(args):
     from pipeline.download import download_video
+    from pipeline.metadata import fetch_metadata, fetch_subtitle_text
+
+    metadata = {}
+    if not getattr(args, "download_only", False):
+        try:
+            metadata = fetch_metadata(args.url)
+            if metadata:
+                metadata["_subtitle_text"] = fetch_subtitle_text(args.url)
+        except Exception as e:
+            print(f"[META] 元数据采集失败（不阻断主流程）: {e}")
+
     temp_video_path, video_name, video_ext = download_video(args.url)
 
     print(f"Setting paths for video: {video_name}")
@@ -221,7 +382,7 @@ def _process_url(args):
         print(f"[DOWNLOAD-ONLY] Video downloaded to: {VIDEO_PATH}")
         print("[DOWNLOAD-ONLY] Skipping transcription and summarization")
     else:
-        process_video(video_path, video_name, args)
+        process_video(video_path, video_name, args, metadata=metadata)
 
     if os.path.exists("temp"):
         temp_files = glob.glob("temp/*")
@@ -351,7 +512,7 @@ def local_loop_mode(llm, mode, detail_level, bullet_count, force=False):
   <视频文件路径>       直接输入视频文件路径即可处理
   <目录路径>           输入包含视频的目录路径
   llm <ollama|kimi|deepseek>  切换LLM模型
-  mode <outline|timeline|mapreduce>  切换摘要模式
+  mode <auto|outline|timeline|mapreduce>  切换摘要模式
   force                切换强制重处理模式
   help                 显示帮助
   exit / quit / q      退出程序
@@ -367,9 +528,13 @@ def local_loop_mode(llm, mode, detail_level, bullet_count, force=False):
             print(f"LLM 切换为: {llm}")
             continue
 
-        if cmd == "mode" and arg in ("outline", "timeline", "mapreduce"):
+        if cmd == "mode" and arg in ("auto", "outline", "timeline", "mapreduce"):
             mode = arg
             print(f"摘要模式切换为: {mode}")
+            continue
+
+        if cmd == "mode" and arg:
+            print(f"无效的模式: {arg}，可选: auto, outline, timeline, mapreduce")
             continue
 
         if cmd == "force" and not arg:
@@ -427,6 +592,8 @@ def interactive_mode(llm, mode, detail_level, bullet_count, force=False):
     print(f"  输入 help 查看命令，exit 退出")
     print(f"{'='*50}\n")
 
+    profile = None
+
     while True:
         try:
             user_input = input(">>> ").strip()
@@ -437,20 +604,26 @@ def interactive_mode(llm, mode, detail_level, bullet_count, force=False):
         if not user_input:
             continue
 
-        result = handle_command(user_input, llm, mode, detail_level, bullet_count, force)
+        result = handle_command(user_input, llm, mode, detail_level, bullet_count, force, profile)
         if not result:
             break
 
-        # 从命令中获取可能更新的 llm/mode/force 状态
+        # 从命令中获取可能更新的 llm/mode/force/profile 状态
         parts = user_input.split(maxsplit=1)
         cmd = parts[0].lower()
         arg = parts[1].strip() if len(parts) > 1 else ""
         if cmd == "llm" and arg in ("ollama", "kimi", "deepseek"):
             llm = arg
-        elif cmd == "mode" and arg in ("outline", "timeline", "mapreduce"):
+        elif cmd == "mode" and arg in ("auto", "outline", "timeline", "mapreduce"):
             mode = arg
-        elif cmd == "force":
+        elif cmd == "force" and not arg:
             force = not force
+        elif cmd == "profile" and arg:
+            from pipeline.profiles import load_profile
+            if arg.lower() == "auto":
+                profile = None
+            elif load_profile(arg):
+                profile = arg
 
 def main():
     parser = argparse.ArgumentParser(description="Video Summarizer")
@@ -458,7 +631,10 @@ def main():
     parser.add_argument("--file", type=str, help="Local video file path")
     parser.add_argument("--local", type=str, help="Local video directory path")
     parser.add_argument("--llm", type=str, choices=["ollama", "kimi", "deepseek"], default=MODEL_PROVIDER, help="LLM provider")
-    parser.add_argument("--mode", type=str, choices=["outline", "timeline", "mapreduce"], default=SUMMARY_STYLE, help="Summarization mode")
+    parser.add_argument("--mode", type=str, choices=["auto", "outline", "timeline", "mapreduce"], default=SUMMARY_STYLE, help="Summarization mode")
+    parser.add_argument("--profile", type=str, help="强制使用指定分析蓝图（profiles/<slug>.json），跳过自动分类")
+    parser.add_argument("--regen-blueprint", action="store_true", help="忽略已有蓝图缓存，重新生成")
+    parser.add_argument("--ocr", action="store_true", help="对硬字幕做 OCR，用于核对 ASR 转录（CPU 约 0.9s/帧）")
     parser.add_argument("--detail-level", type=int, default=2, help="Summary detail level (1-5)")
     parser.add_argument("--bullet-count", type=int, default=10, help="Number of bullet points")
     parser.add_argument("--force", action="store_true", help="Force reprocess even if output exists")
@@ -487,6 +663,9 @@ def main():
     single_args.bullet_count = args.bullet_count
     single_args.force = args.force
     single_args.download_only = args.download_only
+    single_args.profile = args.profile
+    single_args.regen_blueprint = args.regen_blueprint
+    single_args.ocr = args.ocr
 
     if args.local:
         single_args.url = None

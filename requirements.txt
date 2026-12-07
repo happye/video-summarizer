@@ -20,3 +20,6 @@ nltk
 tqdm
 httpx
 fsspec
+
+# 可选：硬字幕 OCR（--ocr 开启时需要，默认不启用）
+rapidocr-onnxruntime

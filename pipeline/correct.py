@@ -7,11 +7,11 @@ from llm.deepseek_client import DeepSeekClient
 CORRECT_PROMPT = """请对以下语音转录文本进行错别字纠正。
 
 这是一段由语音识别（ASR）生成的转录文本，可能存在以下类型的错误：
-1. 同音字/近音字替换（如"上证"被识别为"上涨"、"蓝筹"被识别为"蓝球"）
-2. 专业术语误识别（如"PE估值"被识别为"PE骨直"、"MACD"被识别为"麦克迪"）
+1. 同音字/近音字替换
+2. 专业术语、专有名词被误识别
 3. 语气词、口头禅的误识别
-4. 人名、地名、机构名的误识别
-
+4. 人名、地名、机构名、框架名的误识别
+{glossary_block}
 纠正规则：
 - 只修改明确的错误，不要改变原文的语义和表达
 - 不要润色、不要改写、不要添加内容
@@ -28,7 +28,7 @@ CORRECT_PROMPT = """请对以下语音转录文本进行错别字纠正。
 CORRECT_BATCH_PROMPT = """请对以下语音转录文本片段进行错别字纠正。
 
 这是由语音识别（ASR）生成的文本，可能存在同音字替换、专业术语误识别等错误。
-
+{glossary_block}
 纠正规则：
 - 只修改明确的错误，不改变语义和表达
 - 不润色、不改写、不添加内容
@@ -42,6 +42,17 @@ CORRECT_BATCH_PROMPT = """请对以下语音转录文本片段进行错别字纠
 纠正后的文本："""
 
 
+def _glossary_block(glossary):
+    """把分类器给出的术语表转成纠错提示"""
+    if not glossary:
+        return ""
+    return (
+        "\n本视频的专有名词表（请严格按此写法输出，遇到同音误识别时改回这些写法）：\n"
+        + "、".join(glossary)
+        + "\n"
+    )
+
+
 def estimate_tokens(text):
     chinese_chars = sum(1 for char in text if '\u4e00' <= char <= '\u9fff')
     total_words = len(text.split())
@@ -49,7 +60,7 @@ def estimate_tokens(text):
     return max(1, int(chinese_chars / 1.5 + english_words / 0.25))
 
 
-def correct_transcript(transcript_path, llm_provider="deepseek"):
+def correct_transcript(transcript_path, llm_provider="deepseek", glossary=None):
     corrected_path = transcript_path.replace(".json", "_corrected.json")
     diff_path = transcript_path.replace(".json", "_correction_diff.json")
 
@@ -59,6 +70,7 @@ def correct_transcript(transcript_path, llm_provider="deepseek"):
     print(f"[CORRECT] 输入文件: {transcript_path}")
     print(f"[CORRECT] 输出文件: {corrected_path}")
     print(f"[CORRECT] LLM: {llm_provider}")
+    print(f"[CORRECT] 术语表: {len(glossary or [])} 个")
 
     if os.path.exists(corrected_path):
         print(f"[CORRECT] [跳过] 纠错文件已存在: {corrected_path}")
@@ -115,7 +127,7 @@ def correct_transcript(transcript_path, llm_provider="deepseek"):
     print(f"[CORRECT]   决策: {total_tokens} {'≤' if strategy == 'single' else '>'} {int(effective_limit)} → {'单次纠错' if strategy == 'single' else '分批纠错'}")
 
     print(f"[CORRECT] [步骤3/5] 调用LLM ({'单次纠错' if strategy == 'single' else '分批纠错'})")
-    corrected_text = _correct_text(original_text, total_tokens, max_context_tokens, max_output_tokens, client, adapter, llm_provider)
+    corrected_text = _correct_text(original_text, total_tokens, max_context_tokens, max_output_tokens, client, adapter, llm_provider, glossary)
 
     if client and hasattr(client, 'last_finish_reason') and client.last_finish_reason:
         finish_reason = client.last_finish_reason
@@ -165,15 +177,15 @@ def correct_transcript(transcript_path, llm_provider="deepseek"):
     return corrected_path
 
 
-def _correct_text(text, total_tokens, max_context_tokens, max_output_tokens, client, adapter, llm_provider):
+def _correct_text(text, total_tokens, max_context_tokens, max_output_tokens, client, adapter, llm_provider, glossary=None):
     effective_limit = min(max_context_tokens * 0.7, max_output_tokens * 0.9)
     if total_tokens <= effective_limit:
-        return _correct_single(text, client, adapter)
-    return _correct_batch(text, max_output_tokens, client, adapter)
+        return _correct_single(text, client, adapter, glossary)
+    return _correct_batch(text, max_output_tokens, client, adapter, glossary)
 
 
-def _correct_single(text, client, adapter):
-    prompt = CORRECT_PROMPT.format(text=text)
+def _correct_single(text, client, adapter, glossary=None):
+    prompt = CORRECT_PROMPT.format(text=text, glossary_block=_glossary_block(glossary))
     prompt_tokens = estimate_tokens(prompt)
     print(f"[CORRECT]   Prompt长度: ~{prompt_tokens} tokens")
     print(f"[CORRECT]   等待API响应...")
@@ -192,7 +204,7 @@ def _correct_single(text, client, adapter):
         return None
 
 
-def _correct_batch(text, max_output_tokens, client, adapter):
+def _correct_batch(text, max_output_tokens, client, adapter, glossary=None):
     batch_limit = int(max_output_tokens * 0.8)
     chunk_size = batch_limit
 
@@ -216,7 +228,7 @@ def _correct_batch(text, max_output_tokens, client, adapter):
     for i, chunk in enumerate(chunks):
         chunk_tokens = estimate_tokens(chunk)
         print(f"[CORRECT]   批次 {i+1}/{len(chunks)}: {len(chunk)}字符, ~{chunk_tokens} tokens")
-        prompt = CORRECT_BATCH_PROMPT.format(chunk=chunk)
+        prompt = CORRECT_BATCH_PROMPT.format(chunk=chunk, glossary_block=_glossary_block(glossary))
         try:
             if client:
                 result = client.generate(prompt, reset_context=True)

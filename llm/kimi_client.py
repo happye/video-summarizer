@@ -18,12 +18,13 @@ class KimiClient(BaseLLMClient):
 
     def _build_request_data(self):
         """Kimi 特定的请求体构建"""
-        return {
+        data = {
             "model": self.model,
             "messages": self.messages,
             "max_tokens": 262144,
             "timeout": self.timeout
         }
+        return self._apply_common_params(data)
 
 
 def kimi_generate(prompt):

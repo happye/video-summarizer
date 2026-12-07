@@ -37,7 +37,17 @@ _model = None
 
 def _find_model_path():
     """查找本地模型路径，找不到则返回 ModelScope ID 在线加载"""
-    for path in _MODEL_CANDIDATES:
+    candidates = list(_MODEL_CANDIDATES)
+
+    # 允许把模型放到 SSD 上（机械盘加载 4.4GB 权重要 70s 左右）
+    try:
+        from config import ASR_MODEL_DIR
+        if ASR_MODEL_DIR:
+            candidates.insert(0, ASR_MODEL_DIR)
+    except ImportError:
+        pass
+
+    for path in candidates:
         if os.path.isdir(path) and any(f.endswith(".safetensors") for f in os.listdir(path)):
             return path
     return MODEL_ID
@@ -85,10 +95,15 @@ def _extract_audio(video_path, output_wav):
         raise RuntimeError(f"ffmpeg failed: {err}")
 
 
-def _transcribe_chunk(model, audio_chunk, sr):
-    """转录单个音频 chunk，返回文本"""
+def _transcribe_chunk(model, audio_chunk, sr, context=""):
+    """转录单个音频 chunk，返回文本
+
+    context 会作为 system message 注入模型，用于提供专有名词提示，
+    显著降低术语被识别成同音字的概率。
+    """
     results = model.transcribe(
         (audio_chunk, sr),
+        context=context,
         language=_ASR_LANGUAGE,
         return_time_stamps=False,
     )
@@ -105,7 +120,7 @@ def _transcribe_chunk(model, audio_chunk, sr):
 _ASR_MIN_SUBSEC = 15
 
 
-def _transcribe_with_fallback(model, audio, sr, depth=0):
+def _transcribe_with_fallback(model, audio, sr, context="", depth=0):
     """递归细分转录:返回空则对半切分重试,直到找到有文本的片段或达到最小粒度。
 
     Qwen3-ASR 遇到以音乐/片头开头的音频,可能对整段返回空文本(language None)。
@@ -120,7 +135,7 @@ def _transcribe_with_fallback(model, audio, sr, depth=0):
       150s(150-300s,纯说话)有文本 → 保留
     """
     dur = len(audio) / sr
-    text = _transcribe_chunk(model, audio, sr)
+    text = _transcribe_chunk(model, audio, sr, context=context)
 
     if text:
         return text
@@ -131,8 +146,8 @@ def _transcribe_with_fallback(model, audio, sr, depth=0):
     indent = "  " * (depth + 1)
     print(f"{indent}├─ Empty ({dur:.0f}s), split → {dur/2:.0f}s + {dur/2:.0f}s")
     mid = len(audio) // 2
-    left = _transcribe_with_fallback(model, audio[:mid], sr, depth + 1)
-    right = _transcribe_with_fallback(model, audio[mid:], sr, depth + 1)
+    left = _transcribe_with_fallback(model, audio[:mid], sr, context, depth + 1)
+    right = _transcribe_with_fallback(model, audio[mid:], sr, context, depth + 1)
     return left + right
 
 
@@ -167,9 +182,14 @@ def _deduplicate_overlap(prev_text, curr_text, min_overlap_chars=6):
     return curr_text
 
 
-def transcribe_video(video_path):
-    """使用 Qwen3-ASR 转录视频，输出兼容 {text, segments} 格式"""
+def transcribe_video(video_path, context=""):
+    """使用 Qwen3-ASR 转录视频，输出兼容 {text, segments} 格式
+
+    context: 专有名词提示（来自分类器的术语表），注入模型以提升术语识别准确率
+    """
     print(f"Transcribing video {video_path}...")
+    if context:
+        print(f"[ASR] 使用术语提示: {context[:200]}")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"CUDA available: {torch.cuda.is_available()}")
@@ -204,12 +224,15 @@ def transcribe_video(video_path):
         step_samples = chunk_samples - overlap_samples  # 实际步进
         num_chunks = max(1, math.ceil((len(audio_array) - overlap_samples) / step_samples))
         all_text_parts = []
+        segments = []
 
         if num_chunks <= 1 or len(audio_array) <= chunk_samples:
             # 短音频直接转录（无需重叠）
             print("Transcribing with Qwen3-ASR (single chunk)...")
-            text = _transcribe_with_fallback(model, audio_array, sr)
+            text = _transcribe_with_fallback(model, audio_array, sr, context)
             all_text_parts.append(text)
+            if text:
+                segments.append({"start": 0, "end": round(total_seconds, 1), "text": text})
         else:
             # 长音频分 chunk 转录（带重叠 + 去重）
             print(f"Transcribing with Qwen3-ASR ({num_chunks} chunks × {_CHUNK_SECONDS}s, overlap {_OVERLAP_SECONDS}s)...")
@@ -226,7 +249,7 @@ def transcribe_video(video_path):
                 # 正常 chunk(说话开头)一次返回文本,零额外开销;
                 # 音乐开头/中间音乐间奏导致空返回时,自动对半切分递归,
                 # 保留音乐后的说话内容,无论音乐出现在哪个位置。
-                raw_text = _transcribe_with_fallback(model, chunk_audio, sr)
+                raw_text = _transcribe_with_fallback(model, chunk_audio, sr, context)
                 print(f"    raw: {len(raw_text)} chars")
 
                 if not raw_text:
@@ -241,16 +264,26 @@ def transcribe_video(video_path):
                 all_text_parts.append(text)
                 prev_text = raw_text  # 用原始文本（非去重后）作为下一轮重叠比对基准
 
+                # chunk 级粗粒度时间戳（无需额外强制对齐模型）
+                if text:
+                    segments.append({
+                        "start": round(start / sr, 1),
+                        "end": round(end / sr, 1),
+                        "text": text,
+                    })
+
                 # 释放上一轮 KV Cache 显存
                 if device == "cuda":
                     torch.cuda.empty_cache()
 
         full_text = "".join(all_text_parts)
 
-        # Qwen3-ASR 在 return_time_stamps=False 时不返回时间戳，
-        # 用整段文本作为单个 segment 保持输出格式兼容
-        segments = [{"start": 0, "end": 0, "text": full_text}] if full_text else []
-        result = {"text": full_text, "segments": segments}
+        result = {
+            "text": full_text,
+            "segments": segments,
+            "approximate_timestamps": True,
+            "asr_context_used": bool(context),
+        }
 
         # 保存
         from config import TRANSCRIPT_PATH

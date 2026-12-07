@@ -1,0 +1,75 @@
+{
+  "slug": "ai-agent-architecture",
+  "genre": "AI Agent 架构设计",
+  "subgenre": "技术复盘与理念分享",
+  "description": "视频标题和简介明确讨论AI Agent的架构设计，属于技术开发类内容。",
+  "persona": "一名在AI Agent架构领域踩过坑并总结出State over Action理念的技术复盘者。",
+  "dimensions": [
+    "架构演进：从传统Harness到Agent Native再到State over Action，核心理念的变化是什么？",
+    "模型能力与系统设计的边界：模型升级如何暴露预定义Action的局限性？",
+    "工程落地：如何设计状态转换环境，让Agent自主编写执行代码？",
+    "技术债风险：哪些今天的设计会成为明天的技术债？",
+    "未来预测：通用口译者Agent与两个循环如何改变软件开发？"
+  ],
+  "sections": [
+    {
+      "title": "问题引入：模型升级带来的尴尬",
+      "focus": "视频剪辑Agent在模型升级后不如Claude Code，引出通用Agent与自建Agent的冲突，以及Harness的必要性与定位。"
+    },
+    {
+      "title": "Agent接入软件的桥梁与架构反思",
+      "focus": "通过MCP/COSDK/RPC搭桥让Agent操作软件状态，但发现代码架构仍为人设计，引出One Action, Multiple Surfaces的Agent Native理念。"
+    },
+    {
+      "title": "Action抽象的局限与反直觉发现",
+      "focus": "复盘调色案例，发现预定义Action成为模型能力上限，Claude Code可自创工具，引发对Action抽象层的质疑。"
+    },
+    {
+      "title": "State over Action：让Agent编写状态转换",
+      "focus": "提出State over Action思路，定义状态规则与安全边界，让Agent自主编写执行状态转换函数，Action从能力边界变为优化结果。"
+    },
+    {
+      "title": "未来展望与两个循环",
+      "focus": "预测通用口译者Agent，软件获得模型升级和用户使用两个循环，减少开发量，避免技术债。"
+    }
+  ],
+  "writing_rules": [
+    "保留技术术语和案例细节，如Claude Code、MCP、调色Action、State over Action等，确保内容准确。",
+    "按问题-反思-新理念-展望的逻辑顺序组织，避免跳跃。",
+    "引用原文中的关键表述，如“One Action, Multiple Surfaces”、“State over Action”、“action不应该成为能力的边界，而是应该成为优化的结果”。",
+    "突出对比：自建Agent vs Claude Code、预定义Action vs 自主编写、传统架构 vs Agent Native。",
+    "语言风格偏技术复盘，口语化表达，保留“打不过就加入”“技术债”等原话。"
+  ],
+  "glossary": [
+    "AI Agent",
+    "Claude Code",
+    "Agent Native",
+    "State over Action",
+    "One Action, Multiple Surfaces",
+    "Harness",
+    "大模型",
+    "智能体",
+    "软件架构",
+    "AI编程",
+    "数字黑魔法",
+    "Dan Shipper",
+    "Every",
+    "Vishwas Gopinath",
+    "Builder.io",
+    "Steve Sewell",
+    "Agent-native Architectures",
+    "Agent-Native",
+    "Agentic Apps",
+    "State",
+    "Action",
+    "f",
+    "Current State",
+    "New State",
+    "技术债",
+    "两个循环"
+  ],
+  "preprocessing": "code_and_command_extraction",
+  "locked": false,
+  "created": "2026-12-07T21:12:24",
+  "hash": "e878f2141488"
+}
